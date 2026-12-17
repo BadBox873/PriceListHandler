@@ -370,6 +370,23 @@ class MainWindow(QMainWindow):
         self.source_label.setWordWrap(True)
         self.source_label.setToolTip('Исходный прайс хранится внутри программы побайтово; его контрольная сумма проверяется перед экспортом.')
         layout.addWidget(self.source_label)
+        self.editor_tabs = QTabBar()
+        self.editor_tabs.setAccessibleName('Режим просмотра заказа')
+        self.editor_tabs.setExpanding(False)
+        for label,key,tip in (
+            ('Прайс-лист','price','Весь прайс на рабочей области: поиск, фильтры и добавление товаров.'),
+            ('Текущий заказ','order','Весь текущий заказ на рабочей области: проверка и изменение позиций.'),
+            ('Оба сразу','both','Прайс сверху и текущий заказ снизу, как в прежней версии.'),
+        ):
+            i = self.editor_tabs.addTab(label)
+            self.editor_tabs.setTabData(i,key)
+            self.editor_tabs.setTabToolTip(i,tip)
+        layout.addWidget(self.editor_tabs)
+        self.editor_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.editor_splitter.setChildrenCollapsible(False)
+        self.price_panel = QWidget()
+        price_layout = QVBoxLayout(self.price_panel)
+        price_layout.setContentsMargins(0,0,0,0)
         querybar = QHBoxLayout()
         self.query = QLineEdit()
         self.query.setPlaceholderText('Название, код, штрихкод — слова в любом порядке')
@@ -385,10 +402,9 @@ class MainWindow(QMainWindow):
             querybar.addWidget(w)
             w.toggled.connect(self.schedule_search)
         querybar.addWidget(button('Сбросить','Очистить запрос и отключить все фильтры.',self.reset_search))
-        layout.addLayout(querybar)
+        price_layout.addLayout(querybar)
         self.search_note = QLabel('')
-        layout.addWidget(self.search_note)
-        splitter = QSplitter(Qt.Orientation.Vertical)
+        price_layout.addWidget(self.search_note)
         self.results = QTableView()
         self.result_model = ProductModel(self.add_quantity,self)
         self.results.setModel(self.result_model)
@@ -405,11 +421,13 @@ class MainWindow(QMainWindow):
         self.results.setToolTip('Введи количество в последней колонке и нажми Enter. Двойной щелчок по товару переводит в поле количества.')
         self.results.doubleClicked.connect(self.edit_result)
         self.results.activated.connect(self.edit_result)
-        splitter.addWidget(self.results)
-        bottom = QWidget()
-        bottom_layout = QVBoxLayout(bottom)
-        bottom_layout.setContentsMargins(0,4,0,0)
-        bottom_layout.addWidget(QLabel('Текущий заказ'))
+        price_layout.addWidget(self.results,1)
+        self.editor_splitter.addWidget(self.price_panel)
+        self.order_panel = QWidget()
+        bottom_layout = QVBoxLayout(self.order_panel)
+        bottom_layout.setContentsMargins(0,0,0,0)
+        self.order_section_label = QLabel('Текущий заказ')
+        bottom_layout.addWidget(self.order_section_label)
         self.order_grid = table(['Товар','Код','Цена','Остаток','Количество','Сумма','Проверка'],
                                 'Количество можно исправить двойным щелчком. Удаление отдельной кнопкой очищает G итогового файла.')
         self.order_grid.setColumnWidth(0,440)
@@ -419,14 +437,13 @@ class MainWindow(QMainWindow):
         self.order_grid.setColumnWidth(5,150)
         self.order_grid.setColumnWidth(6,260)
         self.order_grid.cellChanged.connect(self.order_cell_changed)
-        bottom_layout.addWidget(self.order_grid)
+        bottom_layout.addWidget(self.order_grid,1)
+        self.editor_splitter.addWidget(self.order_panel)
+        layout.addWidget(self.editor_splitter,1)
         self.total_label = QLabel()
         self.total_label.setStyleSheet('font-size: 12pt; font-weight: 600; color: #23836b;')
         self.total_label.setToolTip('Сумма вычисляется точными десятичными числами. Если цена неизвестна, показан только известный итог с отметкой о неполноте.')
-        bottom_layout.addWidget(self.total_label)
-        splitter.addWidget(bottom)
-        splitter.setSizes([340,300])
-        layout.addWidget(splitter,1)
+        layout.addWidget(self.total_label)
         bar = QHBoxLayout()
         self.edit_button = button('Изменить количество','Изменить количество выделенной позиции текущего заказа с проверкой остатка.',self.edit_order_selected)
         self.delete_button = button('Удалить позицию','Удалить выделенный товар; при экспорте его G станет пустой, включая импортированный заказ.',self.delete_selected)
@@ -446,9 +463,45 @@ class MainWindow(QMainWindow):
         self.query.textChanged.connect(self.schedule_search)
         self.stack.addWidget(page)
         self.rendering_order = False
+        self.editor_view = None
+        self.combined_sizes = [340,300]
+        initial = self.store.setting('editor_view','price')
+        initial_index = next((i for i in range(self.editor_tabs.count())
+                              if self.editor_tabs.tabData(i)==initial),0)
+        self.editor_tabs.setCurrentIndex(initial_index)
+        self.apply_editor_view(initial_index)
+        self.editor_tabs.currentChanged.connect(self.change_editor_view)
+
+    def apply_editor_view(self,index):
+        # Keep the original table widgets/models; changing tabs only changes visibility.
+        view = self.editor_tabs.tabData(index)
+        if view not in ('price','order','both'):
+            return
+        if self.editor_view=='both' and view!='both':
+            sizes = self.editor_splitter.sizes()
+            if all(size>0 for size in sizes):
+                self.combined_sizes = sizes
+        self.editor_view = view
+        if view in ('price','both'):
+            self.price_panel.show()
+        if view in ('order','both'):
+            self.order_panel.show()
+        self.price_panel.setVisible(view!='order')
+        self.order_panel.setVisible(view!='price')
+        self.order_section_label.setVisible(view=='both')
+        self.edit_button.setVisible(view!='price')
+        self.delete_button.setVisible(view!='price')
+        if view=='both':
+            self.editor_splitter.setSizes(self.combined_sizes)
+
+    def change_editor_view(self,index):
+        self.apply_editor_view(index)
+        self.safe(lambda:self.store.set_setting('editor_view',self.editor_view))
 
     def focus_search(self):
         if self.stack.currentIndex()==1:
+            if self.editor_view=='order':
+                self.editor_tabs.setCurrentIndex(0)
             self.query.setFocus()
             self.query.selectAll()
         else:
@@ -464,7 +517,10 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentIndex(1)
         self.refresh_order()
         self.do_search()
-        self.query.setFocus()
+        if self.editor_view=='order':
+            self.order_grid.setFocus()
+        else:
+            self.query.setFocus()
         self.store.set_setting('last_order',oid)
 
     def back_to_list(self):
@@ -572,7 +628,8 @@ class MainWindow(QMainWindow):
             self.refresh_order()
             self.query.clear()
             self.do_search()
-            self.query.setFocus()
+            if self.editor_view!='order':
+                self.query.setFocus()
         self.safe(work)
 
     def selected_code(self):
