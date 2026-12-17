@@ -93,3 +93,133 @@ def test_bulk_missing_price_warning_is_visible(store,book,qapp):
     dialog.parse()
     assert 'сумма неполная' in dialog.grid.item(0,7).text()
     dialog.accept()
+
+
+def click_editor_tab(window,index,qapp):
+    QTest.mouseClick(window.editor_tabs,Qt.MouseButton.LeftButton,
+                     pos=window.editor_tabs.tabRect(index).center())
+    qapp.processEvents()
+
+
+def wait_for_search(window,qapp):
+    from time import monotonic
+    deadline=monotonic()+3
+    while window.search_timer.isActive() or window.jobs:
+        if monotonic()>deadline:
+            raise AssertionError('Background search did not finish')
+        QTest.qWait(20)
+        qapp.processEvents()
+
+
+def test_editor_tabs_preserve_search_and_order(store,book,qapp):
+    oid=store.create('Tabbed order',book)
+    window=make_window(store,oid)
+    try:
+        window.show()
+        window.query.setText('томат')
+        window.available.setChecked(True)
+        wait_for_search(window,qapp)
+        assert window.price_panel.isVisible() and not window.order_panel.isVisible()
+        assert window.result_model.rowCount()>0
+        assert window.total_label.isVisible() and window.preview_button.isVisible()
+        assert not window.edit_button.isVisible() and not window.delete_button.isVisible()
+        window.results.setCurrentIndex(window.result_model.index(0,0))
+        result=window.results.currentIndex()
+        model=window.result_model
+        state=copy.deepcopy(store.get(oid))
+        click_editor_tab(window,1,qapp)
+        assert window.order_panel.isVisible() and not window.price_panel.isVisible()
+        assert window.edit_button.isVisible() and window.delete_button.isVisible()
+        assert window.total_label.isVisible() and window.preview_button.isVisible()
+        click_editor_tab(window,0,qapp)
+        assert window.results.model() is model
+        assert window.results.currentIndex()==result
+        assert window.query.text()=='томат' and window.available.isChecked()
+        assert store.get(oid)==state
+        click_editor_tab(window,2,qapp)
+        assert window.price_panel.isVisible() and window.order_panel.isVisible()
+        window.editor_splitter.setSizes([250,500])
+        qapp.processEvents()
+        before=window.editor_splitter.sizes()
+        click_editor_tab(window,0,qapp)
+        click_editor_tab(window,2,qapp)
+        assert all(abs(a-b)<=3 for a,b in zip(before,window.editor_splitter.sizes()))
+    finally:
+        window.close()
+
+
+def test_editor_tabs_updates_and_undo(store,book,qapp):
+    oid=store.create('Changes in tabs',book)
+    window=make_window(store,oid)
+    try:
+        window.show()
+        code='00000016700'
+        wait_for_search(window,qapp)
+        window.add_quantity(code,'20')
+        wait_for_search(window,qapp)
+        assert window.result_model.items[code]=='20'
+        click_editor_tab(window,1,qapp)
+        assert window.order_grid.rowCount()==1
+        assert window.order_grid.item(0,4).text()=='20'
+        window.order_grid.item(0,4).setText('30')
+        wait_for_search(window,qapp)
+        assert store.get(oid)['state']['items'][code]=='30'
+        click_editor_tab(window,0,qapp)
+        assert window.result_model.items[code]=='30'
+        window.undo(-1)
+        wait_for_search(window,qapp)
+        click_editor_tab(window,1,qapp)
+        assert window.order_grid.item(0,4).text()=='20'
+        window.undo(1)
+        wait_for_search(window,qapp)
+        assert window.order_grid.item(0,4).text()=='30'
+        window.order_grid.selectRow(0)
+        window.delete_button.click()
+        wait_for_search(window,qapp)
+        assert window.order_grid.rowCount()==0
+        click_editor_tab(window,0,qapp)
+        assert code not in window.result_model.items
+    finally:
+        window.close()
+
+
+def test_editor_view_persists_and_ctrl_f_reveals_price(store,book,qapp):
+    oid=store.create('Remembered view',book)
+    window=make_window(store,oid)
+    window.show()
+    click_editor_tab(window,1,qapp)
+    wait_for_search(window,qapp)
+    window.close()
+    window=make_window(store,oid)
+    try:
+        window.show()
+        wait_for_search(window,qapp)
+        assert window.editor_tabs.currentIndex()==1
+        assert window.order_panel.isVisible() and not window.price_panel.isVisible()
+        QTest.keyClick(window,Qt.Key.Key_F,Qt.KeyboardModifier.ControlModifier)
+        qapp.processEvents()
+        assert window.editor_tabs.currentIndex()==0
+        assert QApplication.focusWidget() is window.query
+        assert window.price_panel.isVisible()
+    finally:
+        window.close()
+
+
+def test_readonly_order_tabs(store,book,qapp):
+    oid=store.create('Read-only tabs',book)
+    store.trash(oid)
+    window=make_window(store,oid)
+    try:
+        window.show()
+        wait_for_search(window,qapp)
+        assert window.readonly
+        assert not window.result_model.flags(window.result_model.index(0,7)) & Qt.ItemFlag.ItemIsEditable
+        click_editor_tab(window,1,qapp)
+        assert not window.edit_button.isEnabled() and not window.delete_button.isEnabled()
+        assert window.preview_button.isEnabled()
+        click_editor_tab(window,2,qapp)
+        assert window.price_panel.isVisible() and window.order_panel.isVisible()
+        assert not window.edit_button.isEnabled()
+        assert store.get(oid)['status']=='trash'
+    finally:
+        window.close()

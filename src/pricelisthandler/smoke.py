@@ -81,8 +81,20 @@ def run_smoke(store,window,folder):
     clone = store.restore(oid)
     window.open_order(clone)
     window.result_model.set_products(book.products,state['items'])
+    # Exercise the actual editor views in the packaged application.
+    window.editor_tabs.setCurrentIndex(0)
+    QApplication.processEvents()
+    assert window.price_panel.isVisible() and not window.order_panel.isVisible()
+    window.editor_tabs.setCurrentIndex(1)
+    QApplication.processEvents()
+    assert window.order_panel.isVisible() and not window.price_panel.isVisible()
+    assert window.order_grid.rowCount()==len(state['items'])
+    window.editor_tabs.setCurrentIndex(2)
+    QApplication.processEvents()
+    assert window.price_panel.isVisible() and window.order_panel.isVisible()
+    assert store.get(clone)['state']['items']==state['items']
     backup = store.backup()
     summary = store.inspect_backup(backup)
     return {'ui_started':True,'latin_cyrillic_font_verified':True,'qt_platform':QApplication.platformName(),
             'parser':len(book.products),'export':report,'backup':summary,
-            'archive_restore':True,'data_directory':str(store.root)}
+            'archive_restore':True,'editor_tabs_verified':True,'data_directory':str(store.root)}
